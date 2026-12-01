@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "policyRevision": 1,
-  "commit": "8705b76f4dee742151d91afa91605757b5ba8484",
-  "path": "manifests/1-f6d4b0500b5e8a543308e2d5b4625d5fffb7ed9f5386aeda2c299eac323de06b.json",
-  "manifestSha256": "f6d4b0500b5e8a543308e2d5b4625d5fffb7ed9f5386aeda2c299eac323de06b",
-  "expiresAt": "2027-12-01T02:04:15Z"
+  "policyRevision": 2,
+  "commit": "8a4f0cc8e1db6d32f33bb04465ec41b9755d01be",
+  "path": "manifests/2-2bf4c1dedc91a45e2afe46a31b223ccfdb3ecdd0a5468d6f113879e6e6b8cf39.json",
+  "manifestSha256": "2bf4c1dedc91a45e2afe46a31b223ccfdb3ecdd0a5468d6f113879e6e6b8cf39",
+  "expiresAt": "2027-12-01T02:16:35Z"
 }
