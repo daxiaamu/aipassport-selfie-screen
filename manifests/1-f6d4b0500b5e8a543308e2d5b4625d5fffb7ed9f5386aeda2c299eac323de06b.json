@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "channel": "stable",
+  "versionCode": 26,
+  "versionName": "1.6.1",
+  "publishedAt": "2026-12-01T02:02:48Z",
+  "changelog": "## 应用更新\n\n- 新增 GitHub OTA。打开 App 后自动检查，也可以在首页「应用更新」手动检查。\n- 下载后校验 SHA-256、包名、版本号和签名，再交由 Android 安装。\n\n## 胸牌\n\n- 首次完整安装固件时，保持 USB 连接即可继续蓝牙配对，省去手输六位码。\n- 胸牌连通并开始投屏后，首页才显示固件版本和更新提示。\n- Release APK 内置 1.6.0 胸牌固件。现有绑定的胸牌可选择「更新固件（保留绑定）」。\r\n",
+  "maxForcedVersionCode": 0,
+  "policyRevision": 1,
+  "sha256": "2acf639425776f2f870c11b299b98db66ae26df3e2fc3d895a1e00d345dbbfdd",
+  "size": 21907056,
+  "urls": [
+    "https://gh-proxy.org/https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.1/passport-xposed.apk",
+    "https://gh-proxy.com/https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.1/passport-xposed.apk",
+    "https://gh.monlor.com/https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.1/passport-xposed.apk",
+    "https://v6.gh-proxy.org/https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.1/passport-xposed.apk",
+    "https://gh.3w.pm/https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.1/passport-xposed.apk",
+    "https://ghproxy.vip/https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.1/passport-xposed.apk?sha=2acf639425776f2f870c11b299b98db66ae26df3e2fc3d895a1e00d345dbbfdd",
+    "https://ghfast.top/https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.1/passport-xposed.apk",
+    "https://ghproxy.net/https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.1/passport-xposed.apk",
+    "https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.1/passport-xposed.apk"
+  ],
+  "releaseUrl": "https://github.com/daxiaamu/aipassport-selfie-screen/releases/tag/v1.6.1"
+}
