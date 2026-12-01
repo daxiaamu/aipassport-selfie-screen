@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "channel": "stable",
+  "versionCode": 27,
+  "versionName": "1.6.2",
+  "publishedAt": "2026-12-01T02:16:02Z",
+  "changelog": "## 应用\n\n- 首页按钮改为「NFC触碰或点我投屏」。已完成绑定后隐藏「重新绑定胸牌」，首次绑定和 NFC 标签登记仍可用。\n- 启用 R8 混淆、代码压缩和资源裁剪，缩小安装包。\n\n## 胸牌固件\n\n- 固件更新写入并校验后，弹出「固件更新完成」。\n- 首次完整安装校验后显示「固件安装完成」，保持数据线连接即可自动进入蓝牙配对。\n- 配对成功后显示「蓝牙配对完成」并提示拔线。需要授权或重试时会在当前安装流程中显示具体原因。\n- APK 内置胸牌固件 1.6.0。\r\n",
+  "maxForcedVersionCode": 0,
+  "policyRevision": 2,
+  "sha256": "0e876298eb86b42700506178c597fa8eca308cbf757599a30068739ca250f26f",
+  "size": 3144971,
+  "urls": [
+    "https://gh-proxy.org/https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.2/passport-xposed.apk",
+    "https://v6.gh-proxy.org/https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.2/passport-xposed.apk",
+    "https://gh.monlor.com/https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.2/passport-xposed.apk",
+    "https://gh-proxy.com/https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.2/passport-xposed.apk",
+    "https://gh.3w.pm/https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.2/passport-xposed.apk",
+    "https://ghfast.top/https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.2/passport-xposed.apk",
+    "https://ghproxy.vip/https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.2/passport-xposed.apk?sha=0e876298eb86b42700506178c597fa8eca308cbf757599a30068739ca250f26f",
+    "https://ghproxy.net/https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.2/passport-xposed.apk",
+    "https://github.com/daxiaamu/aipassport-selfie-screen/releases/download/v1.6.2/passport-xposed.apk"
+  ],
+  "releaseUrl": "https://github.com/daxiaamu/aipassport-selfie-screen/releases/tag/v1.6.2"
+}
