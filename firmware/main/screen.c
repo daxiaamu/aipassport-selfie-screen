@@ -213,8 +213,8 @@ static void draw_status(const char *device, const char *title, const char *detai
         if (battery != NULL) {
             draw_text(battery, 24, 13, TEXT, true);
             centered(hint, 184, 14, MUTED);
-            centered("上键短按或长按旋转", 215, 14, TEXT);
-            centered("下键短按拍照 长按反向旋转", 237, 14, TEXT);
+            centered("短按上键或下键拍照", 215, 14, TEXT);
+            centered("长按上键旋转 下键反向", 237, 14, TEXT);
             centered("短按确定键打开相机", 259, 14, TEXT);
             centered("长按确定键结束投屏", 281, 14, TEXT);
         } else {

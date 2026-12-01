@@ -9,10 +9,8 @@ import android.content.IntentFilter;
 import android.nfc.Tag;
 import android.os.Bundle;
 import android.os.Handler;
-import android.os.HandlerThread;
-import android.os.Messenger;
+import android.os.IBinder;
 import android.os.SystemClock;
-import android.content.pm.PackageManager;
 import android.util.Log;
 
 import java.lang.reflect.Method;
@@ -53,7 +51,6 @@ public final class PassportXposed implements IXposedHookLoadPackage {
                     Context context = (Context) XposedHelpers.getObjectField(param.thisObject, "mSystemContext");
                     if (context != null) {
                         FrameworkTransport.register(context);
-                        FrameworkNfc.register(context);
                     }
                 } catch (Throwable error) {
                     XposedBridge.log(error);
@@ -64,7 +61,7 @@ public final class PassportXposed implements IXposedHookLoadPackage {
 
     private void hookSystemUi(XC_LoadPackage.LoadPackageParam load) {
         Consumer<Context> initialize = context -> {
-            if (started.compareAndSet(false, true)) new ModuleController(context).register();
+            if (started.compareAndSet(false, true)) ModuleController.register(context);
         };
         afterApplicationCreate(ModuleContract.UI_PACKAGE, initialize);
         if (load.appInfo == null || load.appInfo.className == null) return;
@@ -145,84 +142,57 @@ public final class PassportXposed implements IXposedHookLoadPackage {
 
     private static final class TapRouter {
         private volatile Handler worker;
-        private volatile String boundTag;
+        private volatile Binding binding;
         private Context context;
-        private Messenger replies;
         private String lastTapId;
         private long lastTap;
 
+        private record Binding(String tag, IBinder service) {}
+
         synchronized void start(Context app) {
             if (worker != null) return;
-            var thread = new HandlerThread("PassportNfc");
-            thread.start();
             context = app;
-            replies = new Messenger(new Handler(thread.getLooper(), message -> {
-                if (message.sendingUid != ModuleContract.FRAMEWORK_UID || message.what != FrameworkNfc.BINDING) {
-                    return true;
+            Handler handler = new Handler(app.getMainLooper());
+            app.registerReceiver(new BroadcastReceiver() {
+                @Override public void onReceive(Context unused, Intent intent) {
+                    if (!ModuleContract.senderIs(app, ModuleContract.PACKAGE, getSentFromUid(), false)) return;
+                    Bundle data = intent.getExtras();
+                    String tag = intent.getStringExtra(ModuleContract.TAG);
+                    IBinder service = data == null ? null : data.getBinder(CastBridge.CLIENT);
+                    binding = ModuleContract.validTag(tag) && service != null ? new Binding(tag, service) : null;
                 }
-                String received = message.getData().getString(ModuleContract.TAG);
-                if (boundTag == null && received != null) Log.i("PassportNfc", "Loaded existing badge binding");
-                boundTag = received;
-                if (message.getData().getBoolean(ModuleContract.ACCEPTED)) {
-                    Log.i("PassportNfc", "Dispatched tap for bound badge");
-                }
-                return true;
-            }));
-            worker = new Handler(thread.getLooper());
-            worker.post(() -> {
-                try {
-                    var userEvents = new IntentFilter(Intent.ACTION_USER_UNLOCKED);
-                    userEvents.addAction(Intent.ACTION_USER_PRESENT);
-                    userEvents.addAction(ModuleContract.NFC_BINDING_CHANGED);
-                    app.registerReceiver(new BroadcastReceiver() {
-                        @Override public void onReceive(Context unused, Intent intent) {
-                            if (ModuleContract.NFC_BINDING_CHANGED.equals(intent.getAction())) {
-                                if (!isModule(getSentFromUid())) return;
-                                boundTag = null;
-                            }
-                            if (boundTag == null) request(null);
-                        }
-                    }, userEvents, null, worker, Context.RECEIVER_EXPORTED);
-                } catch (RuntimeException | Error e) {
-                    XposedBridge.log(e);
-                }
-                request(null);
-            });
+            }, new IntentFilter(ModuleContract.NFC_ARM), null, handler, Context.RECEIVER_EXPORTED);
+            worker = handler;
         }
 
         boolean postTap(String id) {
             Handler queue = worker;
-            if (queue == null || id == null) return false;
-            String cached = boundTag;
+            if (queue == null || !ModuleContract.validTag(id)) return false;
+            String cached = liveTag();
             if (cached != null && !id.equals(cached)) return false;
-            boolean queued = queue.post(() -> request(id));
+            boolean queued = queue.post(() -> dispatch(id));
             return id.equals(cached) && queued;
         }
 
-        private boolean isModule(int uid) {
-            try {
-                return uid == context.getPackageManager().getPackageUid(ModuleContract.PACKAGE, 0);
-            } catch (PackageManager.NameNotFoundException e) {
-                return false;
-            }
+        private String liveTag() {
+            Binding current = binding;
+            return current != null && current.service().isBinderAlive() ? current.tag() : null;
         }
 
-        private void request(String id) {
+        private void dispatch(String id) {
             try {
                 if (!ModuleContract.unlocked(context)) return;
-                if (id != null) {
-                    String cached = boundTag;
-                    if (cached != null && !id.equals(cached)) return;
-                    long now = SystemClock.elapsedRealtime();
-                    if (id.equals(lastTapId) && now - lastTap < 1000) return;
-                    lastTapId = id;
-                    lastTap = now;
-                }
-                ModuleProvider.sendWithIdentity(context, new Intent(ModuleContract.NFC_REQUEST)
-                        .setPackage(ModuleContract.FRAMEWORK_PACKAGE).putExtra(ModuleContract.TAG, id)
-                        .putExtra(FrameworkNfc.REPLY, replies));
+                String cached = liveTag();
+                if (cached != null && !id.equals(cached)) return;
+                long now = SystemClock.elapsedRealtime();
+                if (id.equals(lastTapId) && now - lastTap < 1000) return;
+                lastTapId = id;
+                lastTap = now;
+                ModuleContract.broadcast(context, new Intent(ModuleContract.NFC_TAP)
+                        .setPackage(ModuleContract.PACKAGE).putExtra(ModuleContract.TAG, id)
+                        .putExtra(ModuleContract.REQUESTED_AT, now));
             } catch (RuntimeException | Error e) {
-                Log.w("PassportNfc", "Could not send NFC request to the system framework", e);
+                Log.w("PassportNfc", "Could not send NFC tap to the running app", e);
             }
         }
     }

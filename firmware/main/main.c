@@ -33,20 +33,20 @@ typedef enum {
 
 static void on_button(bsp_btn_t button, bsp_btn_ev_t event, void *argument)
 {
-    static bool down_held;
+    static bool up_held, down_held;
     button_action_t action;
-    if (button == BSP_BTN_DOWN) {
-        // On release, a short press can take a photo without a long press doing so.
+    if (button == BSP_BTN_UP || button == BSP_BTN_DOWN) {
+        bool *held = button == BSP_BTN_UP ? &up_held : &down_held;
+        // Resolve the shutter on release, after long presses have been consumed.
         if (event == BSP_BTN_PRESS) {
-            down_held = false;
+            *held = false;
             action = BUTTON_WAKE;
         } else if (event == BSP_BTN_LONG) {
-            down_held = true;
-            action = BUTTON_ROTATE_BACK;
-        } else if (event == BSP_BTN_RELEASE && !down_held) action = BUTTON_SHUTTER;
+            *held = true;
+            action = button == BSP_BTN_UP ? BUTTON_ROTATE : BUTTON_ROTATE_BACK;
+        } else if (event == BSP_BTN_RELEASE && !*held) action = BUTTON_SHUTTER;
         else return;
-    } else if (button == BSP_BTN_UP && (event == BSP_BTN_CLICK || event == BSP_BTN_LONG)) action = BUTTON_ROTATE;
-    else if (button == BSP_BTN_OK && event == BSP_BTN_LONG) action = BUTTON_END;
+    } else if (button == BSP_BTN_OK && event == BSP_BTN_LONG) action = BUTTON_END;
     else if (button == BSP_BTN_OK && event == BSP_BTN_CLICK) action = BUTTON_PAIR;
     else if (event == BSP_BTN_PRESS) action = BUTTON_WAKE;
     else return;

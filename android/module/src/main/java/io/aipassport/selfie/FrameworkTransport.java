@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Handler;
@@ -40,34 +39,38 @@ final class FrameworkTransport {
 
     private static final String TAG = "PassportTransport";
     private final Context context;
+    private final HandlerThread worker;
     private final Handler control;
     private final Messenger endpoint;
     private Session active;
+    private volatile boolean closed;
 
     static void register(Context context) {
-        HandlerThread worker = new HandlerThread("PassportFrameworkTransport");
-        worker.start();
-        var transport = new FrameworkTransport(context, worker);
-        transport.control.post(() -> {
-            try {
-                context.registerReceiver(new BroadcastReceiver() {
-                    @Override public void onReceive(Context unused, Intent intent) {
-                        if (transport.isSystemUi(getSentFromUid())) {
-                            transport.attach(intent.getParcelableExtra(CLIENT, Messenger.class));
-                        }
-                    }
-                }, new IntentFilter(ModuleContract.TRANSPORT), "android.permission.STATUS_BAR_SERVICE",
-                        transport.control, Context.RECEIVER_EXPORTED);
-                Log.i(TAG, "Framework transport receiver registered");
-            } catch (RuntimeException | Error error) {
-                Log.w(TAG, "Could not register framework transport", error);
-                worker.quitSafely();
+        context.registerReceiver(new BroadcastReceiver() {
+            private FrameworkTransport current;
+
+            @Override public void onReceive(Context unused, Intent intent) {
+                if (!ModuleContract.senderIs(context, ModuleContract.UI_PACKAGE, getSentFromUid(), true)) return;
+                Messenger client = intent.getParcelableExtra(CLIENT, Messenger.class);
+                if (client == null || !client.getBinder().isBinderAlive()) return;
+                if (current != null && !current.closed) {
+                    FrameworkTransport previous = current;
+                    previous.control.post(() -> {
+                        if (previous.active != null) previous.active.close();
+                    });
+                }
+                FrameworkTransport next = new FrameworkTransport(context);
+                current = next;
+                next.control.post(() -> next.attach(client));
             }
-        });
+        }, new IntentFilter(ModuleContract.TRANSPORT), "android.permission.STATUS_BAR_SERVICE",
+                null, Context.RECEIVER_EXPORTED);
     }
 
-    private FrameworkTransport(Context context, HandlerThread worker) {
+    private FrameworkTransport(Context context) {
         this.context = context;
+        worker = new HandlerThread("PassportFrameworkTransport");
+        worker.start();
         control = new Handler(worker.getLooper(), this::receive) {
             @Override public void dispatchMessage(Message message) {
                 try {
@@ -86,11 +89,8 @@ final class FrameworkTransport {
 
     private boolean isSystemUi(int uid) {
         try {
-            ApplicationInfo info = context.getPackageManager().getApplicationInfo(ModuleContract.UI_PACKAGE, 0);
-            return uid == info.uid && (info.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
-        } catch (PackageManager.NameNotFoundException e) {
-            return false;
-        }
+            return ModuleContract.senderIs(context, ModuleContract.UI_PACKAGE, uid, true);
+        } catch (RuntimeException error) { return false; }
     }
 
     private void attach(Messenger client) {
@@ -102,6 +102,7 @@ final class FrameworkTransport {
             client.getBinder().linkToDeath(session.death, 0);
             Message ready = Message.obtain(null, READY);
             ready.replyTo = endpoint;
+            control.postDelayed(session.openTimeout, 5000);
             client.send(ready);
         } catch (RemoteException e) {
             session.close();
@@ -138,6 +139,7 @@ final class FrameworkTransport {
             return;
         }
         try {
+            control.removeCallbacks(session.openTimeout);
             session.link = new PhoneLink(control, key, session);
             session.link.start();
             session.send(LISTENING, session.link.port());
@@ -151,6 +153,7 @@ final class FrameworkTransport {
     private final class Session implements PhoneLink.Listener {
         final Messenger client;
         final IBinder.DeathRecipient death = () -> control.post(this::close);
+        final Runnable openTimeout = this::close;
         PhoneLink link;
 
         Session(Messenger client) {
@@ -160,12 +163,16 @@ final class FrameworkTransport {
         void close() {
             if (active != this) return;
             active = null;
+            closed = true;
+            control.removeCallbacks(openTimeout);
             try {
                 client.getBinder().unlinkToDeath(death, 0);
             } catch (NoSuchElementException ignored) {
                 // The client may already have died.
             }
             if (link != null) link.close();
+            if (link == null) worker.quitSafely();
+            else control.postDelayed(worker::quitSafely, 550);
         }
 
         void send(int operation, int value) {

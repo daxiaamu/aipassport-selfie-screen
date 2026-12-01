@@ -2,7 +2,6 @@ package io.aipassport.selfie;
 
 import android.annotation.SuppressLint;
 import android.app.ActivityManager;
-import android.app.BroadcastOptions;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothGatt;
@@ -27,11 +26,12 @@ import android.net.wifi.WifiSsid;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Looper;
 import android.os.Message;
 import android.os.Messenger;
 import android.os.ParcelUuid;
 import android.os.RemoteException;
-import android.os.SystemClock;
 import android.util.Log;
 
 import java.nio.charset.StandardCharsets;
@@ -41,6 +41,7 @@ import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.concurrent.Executor;
 
 import de.robv.android.xposed.XposedHelpers;
@@ -48,26 +49,28 @@ import de.robv.android.xposed.XposedHelpers;
 @SuppressLint("MissingPermission")
 final class ModuleController {
     private static final String TAG = "PassportModule";
-    private static final int START_MS = 48_000;
-    private static final int RECOVERY_MS = 46_000;
-    private static final int HOTSPOT_RETRY_MS = 1500;
     private static final int FRAME_MS = 150;
-    private static final int LIVE_UPDATE_MS = 3000;
     private static final int FRAME_FRESH_MS = 6000;
     private static final String USER_SWITCHED = "android.intent.action.USER_SWITCHED";
 
     private final Context context;
+    private final Messenger app;
+    private final Messenger appCommands;
+    private final HandlerThread stateThread;
+    private final HandlerThread screenThread;
     private final Handler control;
     private final Handler capture;
+    private final IBinder.DeathRecipient appDeath;
     private final SecureRandom random = new SecureRandom();
     private volatile Session active;
-    private Runnable pendingStart;
-    private long nextStart;
-    private long lastBadgeEnd = -1;
+    private boolean closing;
+    private boolean endedByBadge;
+    private volatile boolean closed;
 
-    ModuleController(Context context) {
+    private ModuleController(Context context, Messenger app) {
         this.context = context;
-        HandlerThread stateThread = new HandlerThread("PassportModuleControl");
+        this.app = app;
+        stateThread = new HandlerThread("PassportModuleControl");
         stateThread.start();
         control = new Handler(stateThread.getLooper()) {
             @Override public void dispatchMessage(Message message) {
@@ -76,65 +79,78 @@ final class ModuleController {
                 } catch (RuntimeException | Error error) {
                     Log.w(TAG, "Module operation failed", error);
                     String messageText = "系统投屏操作失败，请查看 PassportModule 日志。";
-                    if (active == null) status(messageText);
-                    else stop(active, messageText);
+                    stop(active, messageText);
                 }
             }
         };
-        HandlerThread screenThread = new HandlerThread("PassportModuleCapture");
+        appCommands = new Messenger(new Handler(control.getLooper(), this::receiveAppCommand));
+        appDeath = () -> control.post(() -> stop(active, "App 后台服务已结束。"));
+        screenThread = new HandlerThread("PassportModuleCapture");
         screenThread.start();
         capture = new Handler(screenThread.getLooper());
     }
 
-    void register() {
-        control.post(() -> {
-            IntentFilter filter = new IntentFilter(ModuleContract.TAP);
-            filter.addAction(ModuleContract.STOP);
-            filter.addAction(Intent.ACTION_SCREEN_OFF);
-            filter.addAction(USER_SWITCHED);
-            context.registerReceiver(new BroadcastReceiver() {
-                @Override public void onReceive(Context unused, Intent intent) {
-                    String action = intent.getAction();
-                    if (Intent.ACTION_SCREEN_OFF.equals(action) || USER_SWITCHED.equals(action)) {
-                        cancelPendingStart();
-                        if (active != null) stop(active, "手机已锁屏或切换用户，投屏已停止。");
-                        return;
-                    }
-                    if (!trustedApp(getSentFromUid())) return;
-                    if (ModuleContract.STOP.equals(action)) {
-                        cancelPendingStart();
-                        stop(active, "已停止投屏。");
-                    } else if (ModuleContract.TAP.equals(action)) {
-                        String id = intent.getStringExtra(ModuleContract.TAG);
-                        long requestedAt = intent.getLongExtra(ModuleContract.REQUESTED_AT, SystemClock.elapsedRealtime());
-                        if (active == null && pendingStart == null && requestedAt > lastBadgeEnd
-                                && ModuleContract.validTag(id) && ownerUnlocked()) {
-                            long delay = Math.max(0, nextStart - SystemClock.uptimeMillis());
-                            pendingStart = () -> {
-                                pendingStart = null;
-                                start(id);
-                            };
-                            control.postDelayed(pendingStart, delay);
-                        }
-                    }
+    static void register(Context context) {
+        IntentFilter filter = new IntentFilter(ModuleContract.CAST_REQUEST);
+        filter.addAction(ModuleContract.CAST_CANCEL);
+        filter.addAction(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(USER_SWITCHED);
+        context.registerReceiver(new BroadcastReceiver() {
+            private ModuleController current;
+
+            @Override public void onReceive(Context unused, Intent intent) {
+                String action = intent.getAction();
+                if (Intent.ACTION_SCREEN_OFF.equals(action) || USER_SWITCHED.equals(action)) {
+                    if (current != null) current.cancel("手机已锁屏或切换用户，投屏已停止。");
+                    return;
                 }
-            }, filter, null, control, Context.RECEIVER_EXPORTED);
-            Log.i(TAG, "System UI receiver registered");
+                if (!ModuleContract.senderIs(context, ModuleContract.PACKAGE, getSentFromUid(), false)) return;
+                Messenger client = intent.getParcelableExtra(CastBridge.CLIENT, Messenger.class);
+                if (client == null || !client.getBinder().isBinderAlive()) return;
+                if (ModuleContract.CAST_CANCEL.equals(action)) {
+                    if (current != null && current.app.equals(client)) current.cancel("已停止投屏。");
+                    return;
+                }
+                if (current != null && !current.closed) {
+                    if (!current.app.equals(client)) {
+                        try { client.send(appMessage(CastBridge.FINISHED, 0, "上一轮投屏正在结束，请稍后再试。")); }
+                        catch (RemoteException ignored) { }
+                    }
+                    return;
+                }
+                String address = intent.getStringExtra(ModuleContract.ADDRESS);
+                if (address == null || !BluetoothAdapter.checkBluetoothAddress(address)
+                        || !ModuleContract.validTag(intent.getStringExtra(ModuleContract.TAG))) return;
+                current = new ModuleController(context, client);
+                current.connect(address);
+            }
+        }, filter, Context.RECEIVER_EXPORTED);
+    }
+
+    private void connect(String address) {
+        control.post(() -> {
+            try {
+                app.getBinder().linkToDeath(appDeath, 0);
+                Message ready = Message.obtain(null, CastBridge.READY);
+                ready.replyTo = appCommands;
+                app.send(ready);
+                start(address);
+            } catch (RemoteException error) {
+                stop(active, "App 后台服务已结束。");
+            }
         });
     }
 
-    private void cancelPendingStart() {
-        if (pendingStart == null) return;
-        control.removeCallbacks(pendingStart);
-        pendingStart = null;
+    private void cancel(String detail) {
+        if (!closed) control.post(() -> stop(active, detail));
     }
 
-    private boolean trustedApp(int uid) {
-        try {
-            return uid == context.getPackageManager().getPackageUid(ModuleContract.PACKAGE, 0);
-        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
-            return false;
-        }
+    private boolean receiveAppCommand(Message message) {
+        if (closing || !app.equals(message.replyTo)
+                || !ModuleContract.senderIs(context, ModuleContract.PACKAGE, message.sendingUid, false)) return true;
+        if (message.what == CastBridge.STOP) stop(active, "已停止投屏。");
+        else if (message.what == CastBridge.RETRY_HOTSPOT && active != null) startHotspot(active);
+        return true;
     }
 
     private boolean ownerUnlocked() {
@@ -142,21 +158,20 @@ final class ModuleController {
         return Integer.valueOf(0).equals(user) && ModuleContract.unlocked(context);
     }
 
-    private void start(String id) {
-        if (!ownerUnlocked() || active != null) return;
-        Bundle response = context.getContentResolver().call(ModuleContract.URI, "address", id, null);
-        String address = response == null ? null : response.getString(ModuleContract.ADDRESS);
-        if (address == null || !BluetoothAdapter.checkBluetoothAddress(address)) return;
-
+    private void start(String address) {
+        if (!ownerUnlocked()) {
+            stop(null, "请解锁手机后发起投屏。");
+            return;
+        }
         BluetoothManager manager = context.getSystemService(BluetoothManager.class);
         BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
         if (adapter == null || !adapter.isEnabled()) {
-            status("蓝牙未开启。");
+            stop(null, "蓝牙未开启。");
             return;
         }
         BluetoothDevice device = adapter.getRemoteDevice(address);
         if (device.getBondState() != BluetoothDevice.BOND_BONDED) {
-            status("胸牌蓝牙绑定已失效，请在模块设置中重新绑定。");
+            stop(null, "胸牌蓝牙绑定已失效，请在模块设置中重新绑定。");
             return;
         }
         byte[] key = new byte[16];
@@ -166,25 +181,16 @@ final class ModuleController {
             screen = new SystemScreen(context);
         } catch (RuntimeException | Error error) {
             Log.w(TAG, "Screen capture API unavailable", error);
-            status("此 ROM 的截屏接口不可用，已取消投屏。");
+            stop(null, "此 ROM 的截屏接口不可用，已取消投屏。");
             return;
         }
         Session session = new Session(adapter, device, screen, key);
-        Bundle started = context.getContentResolver().call(ModuleContract.URI, "begin", id, null);
-        if (started == null || !started.getBoolean(ModuleContract.ACCEPTED)) {
-            Log.w(TAG, "Session blocked or could not be recorded");
-            return;
-        }
         active = session;
-        control.post(session.liveUpdate);
         try {
             Intent transport = new Intent(ModuleContract.TRANSPORT).setPackage(ModuleContract.FRAMEWORK_PACKAGE)
                     .putExtra(FrameworkTransport.CLIENT, session.events);
-            BroadcastOptions options = BroadcastOptions.makeBasic();
-            options.setShareIdentityEnabled(true);
-            context.sendBroadcast(transport, null, options.toBundle());
+            ModuleContract.broadcast(context, transport);
             control.postDelayed(session.transportTimeout, 5000);
-            control.postDelayed(session.timeout, START_MS);
         } catch (RuntimeException | Error e) {
             Log.w(TAG, "Cannot start phone session", e);
             stop(session, "无法启动手机投屏。");
@@ -233,7 +239,6 @@ final class ModuleController {
                     return;
                 }
                 session.credentials = credentials;
-                if (!recordPhase(session, "蓝牙协商")) return;
                 status("热点已启动，正在连接胸牌蓝牙。");
                 session.watchCancellation();
                 pairGatt(session);
@@ -249,7 +254,7 @@ final class ModuleController {
                         session.hotspotConflict = true;
                         status("个人热点等 Wi-Fi 模式暂时占用本地热点，正在等待恢复。");
                     }
-                    control.postDelayed(session.hotspotRetry, HOTSPOT_RETRY_MS);
+                    sendApp(CastBridge.HOTSPOT_UNAVAILABLE, 0, null);
                 } else {
                     stop(session, "Android 无法启动本地热点（" + reason + "）。");
                 }
@@ -261,17 +266,27 @@ final class ModuleController {
                 session.hotspotConflict = false;
                 hotspotInterrupted(session);
                 status("本地热点已关闭，正在恢复胸牌连接。");
-                control.postDelayed(session.hotspotRetry, HOTSPOT_RETRY_MS);
+                sendApp(CastBridge.HOTSPOT_UNAVAILABLE, 0, null);
             }
         };
+        var delivery = new WifiManager.LocalOnlyHotspotCallback() {
+            @Override public void onStarted(WifiManager.LocalOnlyHotspotReservation reservation) {
+                if (!control.post(() -> callback.onStarted(reservation))) reservation.close();
+            }
+
+            @Override public void onFailed(int reason) { control.post(() -> callback.onFailed(reason)); }
+
+            @Override public void onStopped() { control.post(callback::onStopped); }
+        };
+        session.wifi = wifi;
         session.hotspotRequest = callback;
         try {
             if (session.hotspotConfig == null) session.hotspotConfig = createHotspotConfig();
-            Executor executor = control::post;
-            XposedHelpers.callMethod(wifi, "startLocalOnlyHotspot", session.hotspotConfig, executor, callback);
+            Executor executor = context.getMainExecutor();
+            XposedHelpers.callMethod(wifi, "startLocalOnlyHotspot", session.hotspotConfig, executor, delivery);
         } catch (NoSuchMethodError | UnsupportedOperationException e) {
             Log.d(TAG, "Configured hotspot unavailable, using system default", e);
-            wifi.startLocalOnlyHotspot(callback, control);
+            wifi.startLocalOnlyHotspot(delivery, new Handler(Looper.getMainLooper()));
         }
     }
 
@@ -318,13 +333,52 @@ final class ModuleController {
 
             @Override public void onServicesDiscovered(BluetoothGatt gatt, int result) {
                 if (!session.isGatt(gatt)) return;
-                var service = gatt.getService(Wire.SERVICE);
-                var config = service == null ? null : service.getCharacteristic(Wire.PHONE_CONFIG);
                 if (result != BluetoothGatt.GATT_SUCCESS) {
                     retryGatt(session);
-                } else if (config == null) {
+                    return;
+                }
+                var service = gatt.getService(Wire.SERVICE);
+                var config = service == null ? null : service.getCharacteristic(Wire.PHONE_CONFIG);
+                if (config == null) {
                     stop(session, "胸牌固件缺少模块投屏入口。");
-                } else if (gatt.writeCharacteristic(config, session.credentials,
+                    return;
+                }
+                var firmware = service.getCharacteristic(Wire.FIRMWARE);
+                if (firmware == null) {
+                    if (!session.checkedGattCache) {
+                        session.checkedGattCache = true;
+                        try {
+                            if (Boolean.TRUE.equals(XposedHelpers.callMethod(gatt, "refresh")) && gatt.discoverServices()) {
+                                return;
+                            }
+                        } catch (RuntimeException | LinkageError error) {
+                            Log.d(TAG, "BLE service cache refresh unavailable", error);
+                        }
+                    }
+                    session.reportFirmware(null, true);
+                } else if (gatt.readCharacteristic(firmware)) {
+                    return;
+                }
+                writeCredentials(gatt, config);
+            }
+
+            @Override public void onCharacteristicRead(BluetoothGatt gatt,
+                    BluetoothGattCharacteristic characteristic, byte[] value, int result) {
+                if (!session.isGatt(gatt) || !Wire.FIRMWARE.equals(characteristic.getUuid())) return;
+                BadgeFirmware firmware = result == BluetoothGatt.GATT_SUCCESS ? BadgeFirmware.fromWire(value) : null;
+                if (firmware != null) {
+                    session.reportFirmware(value, false);
+                    if (firmware.protocol() != Wire.VERSION) {
+                        stop(session, "胸牌协议与手机模块不匹配，请查看固件更新提示。");
+                        return;
+                    }
+                }
+                var service = gatt.getService(Wire.SERVICE);
+                writeCredentials(gatt, service == null ? null : service.getCharacteristic(Wire.PHONE_CONFIG));
+            }
+
+            private void writeCredentials(BluetoothGatt gatt, BluetoothGattCharacteristic config) {
+                if (config == null || gatt.writeCharacteristic(config, session.credentials,
                         BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) != BluetoothStatusCodes.SUCCESS) {
                     retryGatt(session);
                 }
@@ -361,15 +415,17 @@ final class ModuleController {
     }
 
     private void stop(Session session, String detail) {
-        if (session == null || session != active) return;
+        if (closing || session != active) return;
+        closing = true;
         active = null;
-        cancelPendingStart();
-        nextStart = SystemClock.uptimeMillis() + 1000;
-        control.removeCallbacks(session.timeout);
+        if (session == null) {
+            finish(detail);
+            return;
+        }
         control.removeCallbacks(session.transportTimeout);
-        control.removeCallbacks(session.hotspotRetry);
         control.removeCallbacks(session.gattRetry);
-        control.removeCallbacks(session.liveUpdate);
+        control.removeCallbacks(session.frameStale);
+        capture.removeCallbacks(session.captureFrame);
         session.stopWatchingCancellation();
         try {
             session.closeGatt();
@@ -382,37 +438,40 @@ final class ModuleController {
         control.postDelayed(() -> {
             try {
                 if (hotspot != null) hotspot.close();
+                else if (session.hotspotRequest != null && session.wifi != null) {
+                    XposedHelpers.callMethod(session.wifi, "cancelLocalOnlyHotspotRequest");
+                }
             } catch (RuntimeException | Error error) {
                 Log.w(TAG, "Unable to close hotspot", error);
             }
-            try {
-                context.getContentResolver().call(ModuleContract.URI, "finish", detail, null);
-            } catch (RuntimeException error) {
-                Log.w(TAG, "Unable to finish session in the settings provider", error);
-            }
+            finish(detail);
         }, hotspot == null ? 0 : 550);
-        Log.i(TAG, detail);
     }
 
-    private boolean recordPhase(Session session, String phase) {
-        Bundle result = context.getContentResolver().call(ModuleContract.URI, "phase", phase, null);
-        if (result != null && result.getBoolean(ModuleContract.ACCEPTED)) return true;
-        stop(session, "无法保存投屏状态，连接已取消。");
-        return false;
+    private void finish(String detail) {
+        try { app.getBinder().unlinkToDeath(appDeath, 0); }
+        catch (NoSuchElementException ignored) { }
+        closed = true;
+        sendApp(CastBridge.FINISHED, endedByBadge ? 1 : 0, detail);
+        screenThread.quitSafely();
+        stateThread.quitSafely();
+        Log.i(TAG, detail);
     }
 
     private void status(String value) {
         Log.i(TAG, value);
-        Session session = active;
-        if (session != null) {
-            session.connectionDetail = value;
-            session.reportLive();
-        }
-        try {
-            context.getContentResolver().call(ModuleContract.URI, "status", value, null);
-        } catch (RuntimeException ignored) {
-            // The settings process may be unavailable before the owner unlocks.
-        }
+        sendApp(CastBridge.STATUS, 0, value);
+    }
+
+    private void sendApp(int operation, int value, String detail) {
+        try { app.send(appMessage(operation, value, detail)); }
+        catch (RemoteException ignored) { }
+    }
+
+    private static Message appMessage(int operation, int value, String detail) {
+        Message message = Message.obtain(null, operation, value, 0);
+        if (detail != null) message.getData().putString(ModuleContract.STATUS, detail);
+        return message;
     }
 
     private final class Session {
@@ -420,23 +479,15 @@ final class ModuleController {
         final BluetoothDevice device;
         final SystemScreen screen;
         final byte[] key;
-        final Runnable timeout = () -> stop(this, this.hotspotConflict
-                ? "等待本地热点恢复超时，关闭个人热点后请重新触碰胸牌。"
-                : "连接胸牌超时，请确认胸牌已开机后重新触碰。");
         final Runnable transportTimeout = () -> stop(this, "系统框架投屏服务未就绪，请检查 LSPosed 作用域。");
-        final Runnable hotspotRetry = () -> startHotspot(this);
         final Runnable gattTimeout = () -> retryGatt(this);
         final Runnable gattRetry = () -> pairGatt(this);
-        final Runnable liveUpdate = new Runnable() {
-            @Override public void run() {
-                if (active != Session.this) return;
-                reportLive();
-                control.postDelayed(this, LIVE_UPDATE_MS);
-            }
-        };
+        final Runnable captureFrame = this::frame;
+        final Runnable frameStale = this::markFrameStale;
         final Messenger events = new Messenger(new Handler(control.getLooper(), this::receive));
         Messenger endpoint;
         int port;
+        WifiManager wifi;
         WifiManager.LocalOnlyHotspotReservation hotspot;
         WifiManager.LocalOnlyHotspotCallback hotspotRequest;
         SoftApConfiguration hotspotConfig;
@@ -447,11 +498,10 @@ final class ModuleController {
         ScanCallback cancellationWatch;
         byte[] credentials;
         int tries;
+        boolean checkedGattCache;
         boolean supplied;
-        boolean captureStarted;
         volatile boolean frameRequested;
-        long lastFrameAcknowledged;
-        String connectionDetail = "正在连接胸牌。";
+        boolean showingFrames;
         int emptyFrames;
 
         Session(BluetoothAdapter adapter, BluetoothDevice device, SystemScreen screen, byte[] key) {
@@ -461,15 +511,16 @@ final class ModuleController {
             this.key = key;
         }
 
-        private void reportLive() {
-            if (active != this) return;
-            String detail = lastFrameAcknowledged != 0
-                    && SystemClock.elapsedRealtime() - lastFrameAcknowledged >= FRAME_FRESH_MS
-                    ? "正在等待胸牌确认画面。" : connectionDetail;
+        private void reportFirmware(byte[] value, boolean updateRequired) {
+            Bundle report = new Bundle();
+            report.putByteArray(ModuleContract.BADGE_FIRMWARE, value);
+            report.putBoolean(BadgeFirmware.UPDATE_REQUIRED, updateRequired);
+            Message message = Message.obtain(null, CastBridge.FIRMWARE);
+            message.setData(report);
             try {
-                context.getContentResolver().call(ModuleContract.URI, "live", detail, null);
-            } catch (RuntimeException ignored) {
-                // The next update can reattach after the settings process is restarted.
+                app.send(message);
+            } catch (RemoteException error) {
+                Log.d(TAG, "Could not report badge firmware version", error);
             }
         }
 
@@ -522,7 +573,7 @@ final class ModuleController {
         }
 
         void badgeEnded() {
-            lastBadgeEnd = SystemClock.elapsedRealtime();
+            endedByBadge = true;
             stop(this, "胸牌已主动结束投屏。");
         }
 
@@ -563,7 +614,7 @@ final class ModuleController {
                         if (port != 0) break;
                         control.removeCallbacks(transportTimeout);
                         port = message.arg1;
-                        status("已收到 NFC，正在启动手机本地热点。");
+                        status("正在启动手机本地热点。");
                         startHotspot(this);
                     }
                     case FrameworkTransport.CONNECTED -> connected();
@@ -575,17 +626,13 @@ final class ModuleController {
                         }
                     }
                     case FrameworkTransport.FRAME_ACKNOWLEDGED -> {
-                        long receivedAt = SystemClock.elapsedRealtime();
-                        boolean first = lastFrameAcknowledged == 0;
-                        boolean stale = receivedAt - lastFrameAcknowledged >= FRAME_FRESH_MS;
-                        lastFrameAcknowledged = receivedAt;
-                        if (first) {
+                        if (!showingFrames) {
+                            showingFrames = true;
                             Log.i(TAG, "Badge acknowledged the first frame");
+                            sendApp(CastBridge.CONNECTED, 0, null);
                             status("正在向已绑定的胸牌投屏。");
-                        } else if (stale) {
-                            reportLive();
                         }
-                        frameRequested = true;
+                        requestFrame();
                     }
                     case FrameworkTransport.ENDED -> badgeEnded();
                     case FrameworkTransport.PERMISSION_MISSING -> stop(this, "请打开 AI Passport 镜像并授予局域网权限。");
@@ -601,18 +648,12 @@ final class ModuleController {
         private void connected() {
             if (active != this) return;
             reconnecting = false;
-            lastFrameAcknowledged = 0;
+            showingFrames = false;
             stopWatchingCancellation();
             supplied = true;
             closeGatt();
-            control.removeCallbacks(timeout);
             status("胸牌已连接，正在等待首帧。");
-            frameRequested = true;
-            if (!captureStarted) {
-                if (!recordPhase(this, "屏幕取帧")) return;
-                captureStarted = true;
-                capture.post(this::frame);
-            }
+            requestFrame();
         }
 
         private void lost() {
@@ -623,12 +664,26 @@ final class ModuleController {
 
         private void waitForReconnect() {
             frameRequested = false;
+            capture.removeCallbacks(captureFrame);
+            control.removeCallbacks(frameStale);
             if (reconnecting) return;
             reconnecting = true;
-            lastFrameAcknowledged = 0;
+            showingFrames = false;
             watchCancellation();
-            control.removeCallbacks(timeout);
-            control.postDelayed(timeout, RECOVERY_MS);
+            sendApp(CastBridge.RECONNECTING, 0, null);
+        }
+
+        private void requestFrame() {
+            frameRequested = true;
+            control.removeCallbacks(frameStale);
+            control.postDelayed(frameStale, FRAME_FRESH_MS);
+            capture.postDelayed(captureFrame, FRAME_MS);
+        }
+
+        private void markFrameStale() {
+            if (active != this || reconnecting || !showingFrames) return;
+            showingFrames = false;
+            status("正在等待胸牌确认画面。");
         }
 
         private void openCamera() {
@@ -659,10 +714,10 @@ final class ModuleController {
                         });
                     } else if (++emptyFrames >= 6) {
                         control.post(() -> stop(this, "系统连续未返回画面，投屏已停止。"));
-                        return;
+                    } else {
+                        capture.postDelayed(captureFrame, FRAME_MS);
                     }
                 }
-                capture.postDelayed(this::frame, FRAME_MS);
             } catch (RuntimeException | Error error) {
                 Log.w(TAG, "Capture failed", error);
                 control.post(() -> stop(this, "当前系统没有可用的安全画面捕获入口。"));

@@ -7,6 +7,7 @@ final class Wire {
     static final UUID CONFIG = uuid("a602");
     static final UUID PHONE_CONFIG = uuid("a603");
     static final UUID CANCEL_DATA = uuid("a604");
+    static final UUID FIRMWARE = uuid("a605");
 
     static final int VERSION = 2;
     static final int WIDTH = 180;

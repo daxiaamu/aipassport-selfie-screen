@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "freertos/FreeRTOS.h"
@@ -28,6 +29,8 @@ static const ble_uuid128_t phone_uuid = BLE_UUID128_INIT(
     0x01, 0x08, 0x0a, 0x5e, 0x4f, 0x94, 0x19, 0x9b, 0xb5, 0x41, 0xc2, 0x6b, 0x03, 0xa6, 0x7e, 0x25);
 static const ble_uuid128_t cancel_uuid = BLE_UUID128_INIT(
     0x01, 0x08, 0x0a, 0x5e, 0x4f, 0x94, 0x19, 0x9b, 0xb5, 0x41, 0xc2, 0x6b, 0x04, 0xa6, 0x7e, 0x25);
+static const ble_uuid128_t firmware_uuid = BLE_UUID128_INIT(
+    0x01, 0x08, 0x0a, 0x5e, 0x4f, 0x94, 0x19, 0x9b, 0xb5, 0x41, 0xc2, 0x6b, 0x05, 0xa6, 0x7e, 0x25);
 static atomic_bool synchronized_host;
 static atomic_bool wifi_session;
 static atomic_int state;
@@ -140,6 +143,18 @@ static int write_phone_config(uint16_t conn, uint16_t attr, struct ble_gatt_acce
     return 0;
 }
 
+static int read_firmware(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *access, void *argument)
+{
+    if (access->op != BLE_GATT_ACCESS_OP_READ_CHR || !is_authenticated(conn)) {
+        return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+    }
+    const esp_app_desc_t *app = esp_app_get_description();
+    uint8_t payload[1 + sizeof(app->version)] = {SELFIE_VERSION};
+    size_t version_length = strnlen(app->version, sizeof(app->version));
+    memcpy(payload + 1, app->version, version_length);
+    return os_mbuf_append(access->om, payload, 1 + version_length) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+}
+
 static const struct ble_gatt_svc_def services[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
@@ -155,6 +170,12 @@ static const struct ble_gatt_svc_def services[] = {
                 .uuid = &phone_uuid.u,
                 .access_cb = write_phone_config,
                 .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_WRITE_AUTHEN,
+                .min_key_size = 16,
+            },
+            {
+                .uuid = &firmware_uuid.u,
+                .access_cb = read_firmware,
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_READ_AUTHEN,
                 .min_key_size = 16,
             },
             {0},
