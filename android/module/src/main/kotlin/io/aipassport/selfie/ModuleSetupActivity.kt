@@ -125,7 +125,7 @@ class ModuleSetupActivity : ComponentActivity(), PassportLink.Listener {
                         live = badgeLive,
                         busy = current.active(),
                     )
-                    MainAction(if (current.active()) "停止投屏" else "发起投屏",
+                    MainAction(if (current.active()) "停止投屏" else "NFC触碰或点我投屏",
                         enabled = current.active() || current.canConnect(), action = ::castingAction)
 
                     SectionPanel("胸牌固件") {
@@ -140,12 +140,11 @@ class ModuleSetupActivity : ComponentActivity(), PassportLink.Listener {
                         SecondaryAction(if (updateBadge) "更新胸牌固件" else "通过 USB 刷入胸牌固件", action = ::openFlash)
                     }
                     SectionPanel("连接设置") {
-                        val bindingLabel = when {
-                            address == null -> "绑定胸牌"
-                            !ModuleContract.validTag(current.tag()) -> "登记碰一碰标签"
-                            else -> "重新绑定胸牌"
+                        when {
+                            address == null -> SecondaryAction("绑定胸牌", action = ::startBinding)
+                            !ModuleContract.validTag(current.tag()) ->
+                                SecondaryAction("登记碰一碰标签", action = ::startBinding)
                         }
-                        SecondaryAction(bindingLabel, action = ::startBinding)
                         if (candidates.isNotEmpty() && pendingTag != null) {
                             SecondaryAction("选择胸牌") { choices = candidates }
                         }

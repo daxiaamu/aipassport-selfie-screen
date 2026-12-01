@@ -38,15 +38,19 @@ class UsbFlashActivity : ComponentActivity() {
     private data class Request(val device: UsbDevice, val operation: Operation)
     private data class FlashResult(val detail: String, val verified: Boolean = false)
     private data class InstalledBadge(val path: String, val serial: String?)
+    private sealed interface FlashDialog {
+        data object ConfirmInstall : FlashDialog
+        data class Progress(val title: String, val detail: String) : FlashDialog
+        data class PairingPaused(val detail: String) : FlashDialog
+        data class Result(val title: String, val detail: String) : FlashDialog
+    }
 
     private var usb: UsbManager? = null
     private var pending: Request? = null
     private var status by mutableStateOf("用支持数据传输的 USB 线连接手机与胸牌。")
-    private var progress by mutableStateOf<String?>(null)
-    private var confirmFull by mutableStateOf(false)
+    private var dialog by mutableStateOf<FlashDialog?>(null)
     private var pairing: UsbBadgeBond? = null
     private var installedBadge: InstalledBadge? = null
-    private var installAttention by mutableStateOf<String?>(null)
     private val bluetoothPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         if (allowed) select(Operation.FINISH_INSTALL)
         else installNeedsAttention("要完成安装，请允许 App 访问附近设备。")
@@ -75,45 +79,48 @@ class UsbFlashActivity : ComponentActivity() {
                 SectionPanel("胸牌更新") {
                     VersionRow("App 内置版本", BuildConfig.BADGE_FIRMWARE_VERSION)
                     Text(status, style = MaterialTheme.typography.bodyMedium)
-                    MainAction("更新固件（保留绑定）", enabled = progress == null) { select(Operation.UPDATE) }
+                    MainAction("更新固件（保留绑定）", enabled = dialog == null) { select(Operation.UPDATE) }
                 }
                 SectionPanel("首次安装") {
                     Text("完整安装会清除胸牌原有的配对和设置。校验后保持数据线连接，App 会继续蓝牙配对。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    SecondaryAction("完整安装", enabled = progress == null) { confirmFull = true }
+                    SecondaryAction("完整安装", enabled = dialog == null) { dialog = FlashDialog.ConfirmInstall }
                 }
-                installAttention?.let { detail ->
-                    AlertDialog(
-                        onDismissRequest = ::endInstall,
-                        title = { Text("完成胸牌安装") },
-                        text = { Text(detail) },
-                        dismissButton = { TextButton(onClick = ::endInstall) { Text("结束") } },
-                        confirmButton = { TextButton(onClick = ::finishInstall) { Text("继续安装") } },
-                    )
-                }
-                if (confirmFull) {
-                    AlertDialog(
-                        onDismissRequest = { confirmFull = false },
+                when (val current = dialog) {
+                    FlashDialog.ConfirmInstall -> AlertDialog(
+                        onDismissRequest = { dialog = null },
                         title = { Text("完整安装自拍屏") },
                         text = { Text("将覆盖胸牌固件并清除原有配对和设置。请确认连接的是 8 MB 版 AI Passport。") },
-                        dismissButton = { TextButton(onClick = { confirmFull = false }) { Text("取消") } },
+                        dismissButton = { TextButton(onClick = { dialog = null }) { Text("取消") } },
                         confirmButton = {
                             TextButton(onClick = {
-                                confirmFull = false
+                                dialog = null
                                 select(Operation.INSTALL)
                             }) { Text("确认刷入") }
                         },
                     )
-                }
-                progress?.let { step ->
-                    AlertDialog(
+                    is FlashDialog.Progress -> AlertDialog(
                         onDismissRequest = {},
                         properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
-                        title = { Text(if (flashing.get()) "正在刷入胸牌" else "正在通过 USB 配对") },
-                        text = { Text("$step\n请保持数据线连接。") },
+                        title = { Text(current.title) },
+                        text = { Text("${current.detail}\n请保持数据线连接。") },
                         confirmButton = { LinearProgressIndicator(Modifier.fillMaxWidth()) },
                     )
+                    is FlashDialog.PairingPaused -> AlertDialog(
+                        onDismissRequest = ::endInstall,
+                        title = { Text("固件安装完成，等待配对") },
+                        text = { Text(current.detail) },
+                        dismissButton = { TextButton(onClick = ::endInstall) { Text("结束") } },
+                        confirmButton = { TextButton(onClick = ::finishInstall) { Text("继续安装") } },
+                    )
+                    is FlashDialog.Result -> AlertDialog(
+                        onDismissRequest = { dialog = null },
+                        title = { Text(current.title) },
+                        text = { Text(current.detail) },
+                        confirmButton = { TextButton(onClick = { dialog = null }) { Text("完成") } },
+                    )
+                    null -> Unit
                 }
             }
         }
@@ -121,22 +128,29 @@ class UsbFlashActivity : ComponentActivity() {
 
     private fun finishInstall() {
         if (installedBadge == null) return
-        installAttention = null
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            pairingProgress("请允许访问附近设备，App 将继续配对。")
             bluetoothPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
         } else {
             select(Operation.FINISH_INSTALL)
         }
     }
 
+    private fun pairingProgress(detail: String) {
+        dialog = FlashDialog.Progress("固件安装完成", detail)
+    }
+
     private fun endInstall() {
-        installAttention = null
+        dialog = null
         installedBadge = null
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     private fun installNeedsAttention(detail: String) {
-        status = "固件已校验，尚未完成蓝牙配对。"
-        installAttention = detail
+        status = "固件已写入并校验，等待蓝牙配对。"
+        dialog = FlashDialog.PairingPaused(detail)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     private fun selectionFailed(operation: Operation, detail: String) {
@@ -145,7 +159,8 @@ class UsbFlashActivity : ComponentActivity() {
     }
 
     private fun select(operation: Operation) {
-        if (pending != null || flashing.get() || progress != null) return
+        if (pending != null || flashing.get() ||
+            (operation != Operation.FINISH_INSTALL && dialog != null)) return
         val manager = usb
         val devices = manager?.deviceList?.values?.filter(PassportUsbSerial::matches).orEmpty()
         if (manager == null || devices.isEmpty()) {
@@ -161,6 +176,7 @@ class UsbFlashActivity : ComponentActivity() {
         if (manager.hasPermission(device)) {
             dispatch(request)
         } else {
+            if (operation == Operation.FINISH_INSTALL) pairingProgress("请授权访问刚安装的胸牌，App 将继续配对。")
             pending = request
             val callback = PendingIntent.getBroadcast(this, 0, Intent(PERMISSION).setPackage(packageName),
                 PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_ONE_SHOT)
@@ -183,8 +199,7 @@ class UsbFlashActivity : ComponentActivity() {
 
     private fun readPairing(device: UsbDevice) {
         val manager = usb ?: return
-        progress = "正在通过数据线读取胸牌配对信息…"
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        pairingProgress("正在通过数据线读取胸牌配对信息…")
         Thread({
             val offer = try {
                 PassportUsbSerial(manager, device).use { UsbPairingOffer.read(it) }
@@ -197,7 +212,7 @@ class UsbFlashActivity : ComponentActivity() {
             }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                val bond = UsbBadgeBond(this, { progress = it }, ::pairingDone)
+                val bond = UsbBadgeBond(this, ::pairingProgress, ::pairingDone)
                 pairing = bond
                 try { bond.start(offer) }
                 catch (_: SecurityException) {
@@ -211,14 +226,11 @@ class UsbFlashActivity : ComponentActivity() {
     private fun pairingDone(address: String?, detail: String) {
         if (isDestroyed) return
         pairing = null
-        progress = null
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (address == null) {
             installNeedsAttention(detail)
             return
         }
         endInstall()
-        status = detail
         val prefs = getSharedPreferences(ModuleContract.PREFS, MODE_PRIVATE)
         val change = prefs.edit().putString(ModuleContract.ADDRESS, address).remove(ModuleContract.BADGE_FIRMWARE)
         if (address != prefs.getString(ModuleContract.ADDRESS, null)) {
@@ -226,9 +238,11 @@ class UsbFlashActivity : ComponentActivity() {
         }
         change.apply()
         if (!ModuleConnection.read(prefs).active()) ModuleConnection.publish(false, detail)
-        if (!ModuleContract.validTag(prefs.getString(ModuleContract.TAG, null))) {
-            status += " 可直接发起投屏。要启用碰一碰，请在首页登记胸牌的 NFC 标签。"
-        }
+        val nextStep = if (ModuleContract.validTag(prefs.getString(ModuleContract.TAG, null))) "返回首页即可投屏。"
+            else "返回首页可直接投屏。要使用碰一碰，请先登记胸牌的 NFC 标签。"
+        status = "$detail $nextStep"
+        dialog = FlashDialog.Result("蓝牙配对完成",
+            "胸牌固件已写入并校验。现在可以拔下数据线。\n\n$nextStep")
     }
 
     private fun flash(request: Request) {
@@ -237,16 +251,17 @@ class UsbFlashActivity : ComponentActivity() {
         endInstall()
         val device = request.device
         val installed = InstalledBadge(device.deviceName, runCatching { device.serialNumber }.getOrNull())
+        val full = request.operation == Operation.INSTALL
+        val title = if (full) "正在安装固件" else "正在更新固件"
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        progress = "正在读取内置固件…"
+        dialog = FlashDialog.Progress(title, "正在读取内置固件…")
         Thread({
             val result = try {
-                val full = request.operation == Operation.INSTALL
                 val image = asset(if (full) "passport-module-full.bin" else "passport-module-app.bin")
                 val partitions = asset("passport-partitions.bin")
                 PassportUsbSerial(manager, request.device).use { serial ->
                     val restarted = Esp32C3Flasher(serial).flash(image, partitions, full) { step ->
-                        runOnUiThread { if (!isDestroyed) progress = step }
+                        runOnUiThread { if (!isDestroyed) dialog = FlashDialog.Progress(title, step) }
                     }
                     FlashResult(
                         if (restarted) "已写入并校验固件 ${BuildConfig.BADGE_FIRMWARE_VERSION}，胸牌正在重启。"
@@ -266,18 +281,17 @@ class UsbFlashActivity : ComponentActivity() {
             }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                progress = null
-                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 status = result.detail
-                if (result.verified && request.operation == Operation.INSTALL) {
+                if (result.verified && full) {
                     installedBadge = installed
-                    progress = "正在等待胸牌重启…"
+                    pairingProgress("${result.detail}\n启动后将自动进行蓝牙配对。")
                     window.decorView.postDelayed({
-                        if (!isDestroyed) {
-                            progress = null
-                            finishInstall()
-                        }
+                        if (!isDestroyed) finishInstall()
                     }, 900)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    dialog = FlashDialog.Result(
+                        if (result.verified) "固件更新完成" else "固件写入未完成", result.detail)
                 }
             }
         }, "PassportUsbFlash").start()

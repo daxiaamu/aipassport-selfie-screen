@@ -13,8 +13,8 @@ android {
         applicationId = 'com.daxiaamu.aipassport.mirror'
         minSdk = 34
         targetSdk = 36
-        versionCode = 26
-        versionName = '1.6.1'
+        versionCode = 27
+        versionName = '1.6.2'
         buildConfigField 'String', 'BADGE_FIRMWARE_VERSION', '"' + embeddedFirmwareVersion + '"'
     }
 
@@ -22,6 +22,15 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    buildTypes {
+        release {
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
     buildFeatures.buildConfig = true
     buildFeatures.compose = true
     sourceSets.main.java.srcDir '../shared/src/main/java'
