@@ -1,0 +1,12 @@
+{
+  "stable": {
+    "policyRevision": 1,
+    "maxForcedVersionCode": 0,
+    "reason": "首个正式 OTA 版本，保留用户自主升级。"
+  },
+  "beta": {
+    "policyRevision": 1,
+    "maxForcedVersionCode": 0,
+    "reason": "预留测试通道，保留用户自主升级。"
+  }
+}

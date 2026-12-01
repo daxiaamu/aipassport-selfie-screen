@@ -38,7 +38,7 @@ final class AppCastSession {
         ModuleConnection.publish(true, "正在连接胸牌。");
         main.postDelayed(attachTimeout, 5000);
         ModuleContract.broadcast(service, request(ModuleContract.CAST_REQUEST)
-                .putExtra(ModuleContract.TAG, badge.tag()).putExtra(ModuleContract.ADDRESS, badge.address()));
+                .putExtra(ModuleContract.ADDRESS, badge.address()));
     }
 
     private Intent request(String action) {

@@ -3,7 +3,7 @@ plugins {
     id 'org.jetbrains.kotlin.plugin.compose'
 }
 
-def embeddedFirmwareVersion = '1.5.0'
+def embeddedFirmwareVersion = '1.6.0'
 
 android {
     namespace = 'io.aipassport.selfie'
@@ -13,8 +13,8 @@ android {
         applicationId = 'com.daxiaamu.aipassport.mirror'
         minSdk = 34
         targetSdk = 36
-        versionCode = 24
-        versionName = '1.5.1'
+        versionCode = 26
+        versionName = '1.6.1'
         buildConfigField 'String', 'BADGE_FIRMWARE_VERSION', '"' + embeddedFirmwareVersion + '"'
     }
 
@@ -31,6 +31,8 @@ dependencies {
     compileOnly files('libs/xposed-api-82.jar')
     implementation 'androidx.activity:activity-compose:1.12.3'
     implementation 'androidx.compose.material3:material3:1.4.0'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
 }
 
 abstract class EmbedPassportFirmware extends DefaultTask {

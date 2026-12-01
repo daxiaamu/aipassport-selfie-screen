@@ -119,8 +119,7 @@ final class ModuleController {
                     return;
                 }
                 String address = intent.getStringExtra(ModuleContract.ADDRESS);
-                if (address == null || !BluetoothAdapter.checkBluetoothAddress(address)
-                        || !ModuleContract.validTag(intent.getStringExtra(ModuleContract.TAG))) return;
+                if (address == null || !BluetoothAdapter.checkBluetoothAddress(address)) return;
                 current = new ModuleController(context, client);
                 current.connect(address);
             }
@@ -369,7 +368,7 @@ final class ModuleController {
                 if (firmware != null) {
                     session.reportFirmware(value, false);
                     if (firmware.protocol() != Wire.VERSION) {
-                        stop(session, "胸牌协议与手机模块不匹配，请查看固件更新提示。");
+                        stop(session, "胸牌与手机的投屏协议不兼容。");
                         return;
                     }
                 }
@@ -388,7 +387,7 @@ final class ModuleController {
                     BluetoothGattCharacteristic config, int result) {
                 if (!session.isGatt(gatt) || !Wire.PHONE_CONFIG.equals(config.getUuid())) return;
                 if (result == BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH) {
-                    stop(session, "胸牌固件协议不匹配，请更新胸牌固件。");
+                    stop(session, "胸牌与手机的投屏协议不兼容。");
                     return;
                 }
                 if (result != BluetoothGatt.GATT_SUCCESS) {

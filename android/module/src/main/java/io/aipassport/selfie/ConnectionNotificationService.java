@@ -6,7 +6,6 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
-import android.bluetooth.BluetoothAdapter;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -20,6 +19,8 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+
+import java.util.Objects;
 
 public final class ConnectionNotificationService extends Service {
     private static final String CHANNEL = "passport_connection";
@@ -123,8 +124,8 @@ public final class ConnectionNotificationService extends Service {
 
     private void begin(String tag, long requestedAt) {
         ModuleConnection badge = ModuleConnection.read(prefs);
-        if (casting != null || !badge.canConnect() || !badge.tag().equals(tag) || requestedAt <= lastBadgeEnd
-                || !ModuleContract.unlocked(this) || !BluetoothAdapter.checkBluetoothAddress(badge.address())) return;
+        if (casting != null || !badge.canConnect() || !Objects.equals(badge.tag(), tag)
+                || requestedAt <= lastBadgeEnd || !ModuleContract.unlocked(this)) return;
         casting = new AppCastSession(this, main, badge);
         casting.start();
     }
@@ -137,7 +138,7 @@ public final class ConnectionNotificationService extends Service {
     }
 
     void saveFirmware(ModuleConnection badge, Bundle report) {
-        if (!badge.tag().equals(prefs.getString(ModuleContract.TAG, null))
+        if (!Objects.equals(badge.tag(), prefs.getString(ModuleContract.TAG, null))
                 || !badge.address().equals(prefs.getString(ModuleContract.ADDRESS, null))) return;
         BadgeFirmware firmware = BadgeFirmware.fromWire(report.getByteArray(ModuleContract.BADGE_FIRMWARE));
         if (firmware == null && !report.getBoolean(BadgeFirmware.UPDATE_REQUIRED)) return;

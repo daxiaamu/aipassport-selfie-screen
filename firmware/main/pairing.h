@@ -20,6 +20,8 @@ typedef enum {
 } pairing_state_t;
 
 esp_err_t pairing_init(void);
+void usb_pairing_start(void);
+bool pairing_usb_offer(uint8_t address[6], uint32_t *code);
 void pairing_open(void);
 void pairing_cancel(void);
 void pairing_finish(const uint8_t *cancelled_key);

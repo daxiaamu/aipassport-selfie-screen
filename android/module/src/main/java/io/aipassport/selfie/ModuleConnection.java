@@ -2,6 +2,7 @@ package io.aipassport.selfie;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.bluetooth.BluetoothAdapter;
 
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -37,7 +38,7 @@ record ModuleConnection(String tag, String address, boolean active, String statu
                 || ModuleContract.BADGE_FIRMWARE.equals(key);
     }
 
-    boolean canConnect() { return ModuleContract.validTag(tag) && address != null && !active; }
+    boolean canConnect() { return address != null && BluetoothAdapter.checkBluetoothAddress(address) && !active; }
 
     void connect(Context context) {
         if (canConnect() && ModuleContract.unlocked(context)) ConnectionNotificationService.connect(context);

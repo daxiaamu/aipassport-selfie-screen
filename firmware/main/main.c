@@ -330,6 +330,7 @@ void app_main(void)
     esp_err_t battery_result = bsp_battery_init();
     if (battery_result != ESP_OK) ESP_LOGW(TAG, "Battery gauge unavailable: %s", esp_err_to_name(battery_result));
     ESP_ERROR_CHECK(pairing_init());
+    usb_pairing_start();
 
     selfie_config_t config;
     pairing_state_t shown = PAIRING_WIFI;

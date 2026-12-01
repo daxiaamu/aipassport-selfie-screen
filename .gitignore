@@ -8,3 +8,5 @@ firmware/managed_components/
 firmware/sdkconfig
 firmware/sdkconfig.old
 /dist/
+/.release/
+/scripts/__pycache__/

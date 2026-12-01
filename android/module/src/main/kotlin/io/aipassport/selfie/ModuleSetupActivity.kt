@@ -12,6 +12,8 @@ import android.content.pm.PackageManager
 import android.nfc.NfcAdapter
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -38,6 +40,13 @@ class ModuleSetupActivity : ComponentActivity(), PassportLink.Listener {
 
     private lateinit var prefs: SharedPreferences
     private lateinit var bluetooth: PassportLink
+    private lateinit var updater: PassportUpdater
+    private val main = Handler(Looper.getMainLooper())
+    private val automaticUpdate = Runnable { updater.check(manual = false) }
+    private val updatePermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        updater.permissionResult(this, updatePermissionLauncher)
+    }
+    private val updatePermissionLauncher: (Intent) -> Unit = { updatePermission.launch(it) }
     private var nfc: NfcAdapter? = null
     private var connection by mutableStateOf<ModuleConnection?>(null)
     private var firmwareSetting by mutableStateOf<String?>(null)
@@ -86,6 +95,7 @@ class ModuleSetupActivity : ComponentActivity(), PassportLink.Listener {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences(ModuleContract.PREFS, MODE_PRIVATE)
         bluetooth = PassportLink(this, this)
+        updater = PassportUpdater.get(this)
         nfc = NfcAdapter.getDefaultAdapter(this)
         refreshConnection()
         refreshPermissions()
@@ -96,9 +106,11 @@ class ModuleSetupActivity : ComponentActivity(), PassportLink.Listener {
             val current = connection
             if (current != null) {
                 val address = current.address()
-                val installed = BadgeFirmware.fromSetting(firmwareSetting)
+                val badgeLive = current.active() && current.status() == "正在向已绑定的胸牌投屏。"
+                val observedFirmware = firmwareSetting.takeIf { badgeLive }
+                val installed = BadgeFirmware.fromSetting(observedFirmware)
                 val update = installed?.updateAdvice(BuildConfig.BADGE_FIRMWARE_VERSION, Wire.VERSION)
-                val updateBadge = firmwareSetting == BadgeFirmware.UPDATE_REQUIRED || update == BadgeFirmware.Update.BADGE
+                val updateBadge = observedFirmware == BadgeFirmware.UPDATE_REQUIRED || update == BadgeFirmware.Update.BADGE
                 val badgeNotice = when {
                     update == BadgeFirmware.Update.PHONE -> "胸牌使用更新的投屏协议。请更新手机模块。"
                     updateBadge && installed == null -> "胸牌固件未报告版本。可通过 USB 更新固件。"
@@ -110,16 +122,17 @@ class ModuleSetupActivity : ComponentActivity(), PassportLink.Listener {
                     ConnectionPanel(
                         device = address?.let(::deviceName) ?: "尚未绑定胸牌",
                         detail = pairingNote ?: current.status(),
-                        live = current.active() && current.status() == "正在向已绑定的胸牌投屏。",
+                        live = badgeLive,
                         busy = current.active(),
                     )
                     MainAction(if (current.active()) "停止投屏" else "发起投屏",
                         enabled = current.active() || current.canConnect(), action = ::castingAction)
 
                     SectionPanel("胸牌固件") {
-                        VersionRow("已读取的版本", installed?.version()
-                            ?: if (updateBadge) "暂不可读" else "连接后读取")
-                        VersionRow("App 内置版本", BuildConfig.BADGE_FIRMWARE_VERSION)
+                        if (badgeLive) {
+                            VersionRow("已读取的版本", installed?.version() ?: "暂不可读")
+                            VersionRow("App 内置版本", BuildConfig.BADGE_FIRMWARE_VERSION)
+                        }
                         if (badgeNotice != null) {
                             Text(badgeNotice, style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.primary)
@@ -127,7 +140,12 @@ class ModuleSetupActivity : ComponentActivity(), PassportLink.Listener {
                         SecondaryAction(if (updateBadge) "更新胸牌固件" else "通过 USB 刷入胸牌固件", action = ::openFlash)
                     }
                     SectionPanel("连接设置") {
-                        SecondaryAction(if (address == null) "绑定胸牌" else "重新绑定胸牌", action = ::startBinding)
+                        val bindingLabel = when {
+                            address == null -> "绑定胸牌"
+                            !ModuleContract.validTag(current.tag()) -> "登记碰一碰标签"
+                            else -> "重新绑定胸牌"
+                        }
+                        SecondaryAction(bindingLabel, action = ::startBinding)
                         if (candidates.isNotEmpty() && pendingTag != null) {
                             SecondaryAction("选择胸牌") { choices = candidates }
                         }
@@ -140,7 +158,11 @@ class ModuleSetupActivity : ComponentActivity(), PassportLink.Listener {
                         Text("首次使用时，在 LSPosed 启用系统框架、系统界面和 NFC 服务，然后重启手机。",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    UpdatePanel(updater)
                 }
+            }
+            if (choices == null && !reading) {
+                UpdateDialog(updater) { updater.install(this, updatePermissionLauncher) }
             }
             choices?.let { devices ->
                 PassportTheme {
@@ -243,7 +265,8 @@ class ModuleSetupActivity : ComponentActivity(), PassportLink.Listener {
                 reading = false
                 pendingTag = id
                 pairingNote = "已读取标签，正在搜索附近胸牌。"
-                bluetooth.scan(null)
+                val existing = ModuleConnection.read(prefs)
+                bluetooth.scan(if (ModuleContract.validTag(existing.tag())) null else existing.address())
             }
         }, NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK, null)
     }
@@ -260,7 +283,7 @@ class ModuleSetupActivity : ComponentActivity(), PassportLink.Listener {
             if (!ModuleConnection.read(prefs).active()) ModuleConnection.publish(false, "绑定完成，可以发起投屏。")
             refreshConnection()
         } else {
-            pairingNote = "请先刷入支持 LSPosed 投屏的胸牌固件。"
+            pairingNote = "这枚胸牌的固件暂不支持投屏。"
         }
         pendingTag = null
         candidates = emptyList()
@@ -288,9 +311,11 @@ class ModuleSetupActivity : ComponentActivity(), PassportLink.Listener {
         ConnectionNotificationService.start(this)
         foreground = true
         enableReader()
+        main.postDelayed(automaticUpdate, 2000)
     }
 
     override fun onPause() {
+        main.removeCallbacks(automaticUpdate)
         if (reading) nfc?.disableReaderMode(this)
         foreground = false
         super.onPause()

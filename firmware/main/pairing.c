@@ -6,6 +6,7 @@
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "host/ble_hs.h"
@@ -42,8 +43,40 @@ static selfie_config_t provisioned;
 static portMUX_TYPE cancel_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint8_t cancel_token[CANCEL_TOKEN_BYTES];
 static bool has_cancel_token;
+static portMUX_TYPE usb_pair_lock = portMUX_INITIALIZER_UNLOCKED;
+static int64_t usb_code_until;
+static uint32_t usb_code;
 
 static int gap_event(struct ble_gap_event *event, void *argument);
+
+bool pairing_usb_offer(uint8_t address[6], uint32_t *code)
+{
+    if (!atomic_load(&synchronized_host) || atomic_load(&wifi_session)
+            || atomic_load(&connection) != BLE_HS_CONN_HANDLE_NONE
+            || ble_hs_id_copy_addr(BLE_ADDR_PUBLIC, address, NULL) != 0) return false;
+    int64_t now = esp_timer_get_time();
+    uint32_t candidate = esp_random() % 1000000;
+    portENTER_CRITICAL(&usb_pair_lock);
+    if (usb_code_until <= now) {
+        usb_code = candidate;
+        usb_code_until = now + 30000000;
+    }
+    *code = usb_code;
+    portEXIT_CRITICAL(&usb_pair_lock);
+    pairing_open();
+    return true;
+}
+
+static uint32_t take_passkey(void)
+{
+    uint32_t result = esp_random() % 1000000;
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&usb_pair_lock);
+    if (usb_code_until > now) result = usb_code;
+    usb_code_until = 0;
+    portEXIT_CRITICAL(&usb_pair_lock);
+    return result;
+}
 
 static bool make_cancel_token(const uint8_t *key, uint8_t token[CANCEL_TOKEN_BYTES])
 {
@@ -264,7 +297,7 @@ static int gap_event(struct ble_gap_event *event, void *argument)
             if (event->passkey.params.action != BLE_SM_IOACT_DISP) break;
             struct ble_sm_io action = {
                 .action = BLE_SM_IOACT_DISP,
-                .passkey = esp_random() % 1000000,
+                .passkey = take_passkey(),
             };
             atomic_store(&passkey, (int)action.passkey);
             if (ble_sm_inject_io(event->passkey.conn_handle, &action) != 0) pairing_cancel();
