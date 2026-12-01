@@ -2,6 +2,10 @@
 
 用 FoloToy AI Passport 做 Android 手机的外置屏幕和原厂相机快门。
 
+## 实拍演示
+
+<img src="docs/assets/selfie-screen-demo.webp" alt="AI Passport 碰一碰投屏和使用原厂相机拍照的实拍演示" width="360">
+
 ## 使用要求
 
 - 手机运行 Android 14 或更新版本，并已安装 LSPosed。
@@ -25,6 +29,8 @@
 2. 在 App 首页点「通过 USB 刷入胸牌固件」，选择「完整安装」，再点「确认刷入」，按提示授予 USB 权限。完整安装会清除胸牌原有的配对和设置。
 3. 看到「固件安装完成」后保持数据线连接，按提示授予附近设备权限。App 会自动继续配对。如果提示存在旧配对，在手机的蓝牙设置中取消，回到 App 点「继续安装」。
 4. 看到「蓝牙配对完成」后即可拔线。
+
+<img src="docs/assets/firmware-first-install.gif" alt="首次完整安装胸牌固件和自动蓝牙配对的实拍演示" width="640">
 
 ### 3. 更新胸牌固件
 
