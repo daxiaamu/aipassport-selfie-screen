@@ -1,0 +1,4 @@
+<resources>
+    <string name="stock_shutter_service_label">自拍屏 · 系统相机快门</string>
+    <string name="stock_shutter_description">仅在你主动开启自拍屏的系统相机模式、原厂相机处于前台时，响应胸牌按键并点击拍照快门。退出相机后停止。</string>
+</resources>

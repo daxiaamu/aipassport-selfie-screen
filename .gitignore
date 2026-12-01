@@ -1,0 +1,10 @@
+.upstream-reference/
+.toolchain/
+/.idea/
+**/.gradle/
+**/build/
+**/local.properties
+firmware/managed_components/
+firmware/sdkconfig
+firmware/sdkconfig.old
+/dist/

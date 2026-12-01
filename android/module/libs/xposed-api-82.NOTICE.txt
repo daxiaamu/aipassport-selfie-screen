@@ -1,0 +1,7 @@
+Xposed Framework API 82
+Copyright 2013 rovo89, Tungstwenty
+
+This compile-time dependency is licensed under the Apache License, Version 2.0.
+See xposed-api-82.LICENSE.txt.
+
+Upstream notices: https://github.com/rovo89/XposedBridge/blob/art/NOTICE.txt

@@ -1,0 +1,70 @@
+plugins {
+    id 'com.android.application' version '9.2.1'
+}
+
+android {
+    namespace = 'io.aipassport.selfie'
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = 'com.daxiaamu.aipassport.mirror'
+        minSdk = 34
+        targetSdk = 36
+        versionCode = 21
+        versionName = '1.4.8'
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildFeatures.buildConfig = true
+    sourceSets.main.java.srcDir '../shared/src/main/java'
+}
+
+dependencies {
+    compileOnly files('libs/xposed-api-82.jar')
+}
+
+abstract class EmbedPassportFirmware extends DefaultTask {
+    @InputFile @PathSensitive(PathSensitivity.NONE) abstract RegularFileProperty getApplicationImage()
+    @InputFile @PathSensitive(PathSensitivity.NONE) abstract RegularFileProperty getFullImage()
+    @InputFile @PathSensitive(PathSensitivity.NONE) abstract RegularFileProperty getPartitions()
+    @Input abstract Property<String> getFirmwareVersion()
+    @OutputDirectory abstract DirectoryProperty getDestination()
+
+    @TaskAction
+    void embed() {
+        byte[] app = applicationImage.get().asFile.bytes
+        byte[] full = fullImage.get().asFile.bytes
+        byte[] table = partitions.get().asFile.bytes
+        if (app.length < 80 || full.length != 0x10000 + app.length
+                || table.length == 0 || table.length > 0x1000 || (app[0] & 255) != 0xe9 || (full[0] & 255) != 0xe9
+                || !Arrays.equals(full, 0x10000, full.length, app, 0, app.length)
+                || !Arrays.equals(full, 0x8000, 0x8000 + table.length, table, 0, table.length)) {
+            throw new GradleException('Firmware images do not match. Rebuild the ESP-IDF application and merged image.')
+        }
+        String version = new String(app, 48, 32, java.nio.charset.StandardCharsets.US_ASCII).trim()
+        if (version != firmwareVersion.get()) {
+            throw new GradleException("Embedded firmware is ${version}, expected ${firmwareVersion.get()}.")
+        }
+        File folder = new File(destination.get().asFile, 'firmware')
+        folder.mkdirs()
+        new File(folder, 'passport-module-app.bin').bytes = app
+        new File(folder, 'passport-module-full.bin').bytes = full
+        new File(folder, 'passport-partitions.bin').bytes = table
+    }
+}
+
+def embedPassportFirmware = tasks.register('embedPassportFirmware', EmbedPassportFirmware) {
+    def firmwareBuild = rootProject.layout.projectDirectory.dir('../firmware/build')
+    applicationImage.set(firmwareBuild.file('passport-selfie.bin'))
+    fullImage.set(firmwareBuild.file('passport-selfie-full.bin'))
+    partitions.set(firmwareBuild.file('partition_table/partition-table.bin'))
+    firmwareVersion.set(android.defaultConfig.versionName)
+    destination.set(layout.buildDirectory.dir('generated/passportFirmware'))
+}
+
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(embedPassportFirmware) { task -> task.destination }
+}
